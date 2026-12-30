@@ -1,0 +1,210 @@
+"""Local read-only gallery for the Phase 1 SQLite index."""
+from __future__ import annotations
+import argparse, json, os, sqlite3, threading, time, webbrowser
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path, PurePosixPath
+from tempfile import NamedTemporaryFile
+from urllib.parse import urlsplit, parse_qs
+from PIL import Image, ImageOps
+
+WEB = Path(__file__).with_name('web')
+SIZES = {'thumb': 320, 'preview': 1600}
+RENDER_SLOTS = threading.BoundedSemaphore(3)
+
+def database(path):
+    db = sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro', uri=True, timeout=10)
+    db.row_factory = sqlite3.Row
+    db.execute('PRAGMA query_only=ON')
+    db.execute('BEGIN')
+    return db
+
+def asdicts(rows): return [dict(r) for r in rows]
+
+def arg(q,name,default=''): return q.get(name,[default])[0]
+
+def folder_prefix(folder):
+    folder=folder.replace('\\','/').strip('/')
+    if any(p in ('.','..') for p in folder.split('/')): raise ValueError('Ungültiger Ordner')
+    return (folder.casefold() if os.name=='nt' else folder)+'/'
+
+def selection(q):
+    clauses=["f.kind='image'", "f.state='present'"]
+    p=[]
+    root=arg(q,'root')
+    if root: clauses.append('f.root_id=?'); p.append(int(root))
+    folder=arg(q,'folder')
+    if folder:
+        prefix=folder_prefix(folder); clauses.append("substr(f.path_key,1,?)=?"); p.extend([len(prefix),prefix])
+    name=arg(q,'name').strip()
+    if name:
+        clauses.append("f.relative_path LIKE ? ESCAPE '!'"); p.append('%'+name.replace('!','!!').replace('%','!%').replace('_','!_')+'%')
+    cte='WITH scope AS (SELECT f.content_id, min(f.id) file_id FROM files f WHERE '+' AND '.join(clauses)+' GROUP BY f.content_id)'
+    conditions=[]; filters=[]
+    # Intersect tag-matched content IDs. Match global tag semantics of Phase 1.
+    def match(tag):
+        filters.extend([tag,tag])
+        return """a.content_id IN (
+            SELECT ct.content_id FROM tags t JOIN content_tags ct ON ct.tag_id=t.id
+            JOIN assets aa ON aa.content_id=ct.content_id WHERE t.name=? COLLATE NOCASE
+            UNION SELECT f.content_id FROM tags t JOIN content_tags ct ON ct.tag_id=t.id
+            JOIN files x ON x.content_id=ct.content_id AND x.state='present'
+            JOIN sidecars s ON s.sidecar_file_id=x.id
+            JOIN files f ON f.id=s.image_file_id AND f.state='present'
+            WHERE t.name=? COLLATE NOCASE)"""
+    tags=list(dict.fromkeys(t.strip() for t in q.get('tag',[]) if t.strip()))
+    excluded=list(dict.fromkeys(t.strip() for t in q.get('exclude',[]) if t.strip()))
+    if len(tags)+len(excluded)>25: raise ValueError('Maximal 25 Tag-Filter')
+    if tags: conditions.append('('+(' OR ' if arg(q,'mode')=='or' else ' AND ').join(match(t) for t in tags)+')')
+    conditions.extend('NOT ('+match(t)+')' for t in excluded)
+    return cte, p+filters, ' AND '.join(conditions) or '1=1'
+
+def gallery(db,q):
+    cte,p,where=selection(q)
+    limit=min(180,max(1,int(arg(q,'limit','120'))))
+    reverse=arg(q,'order','desc')!='asc'
+    cursor=arg(q,'cursor')
+    base=' FROM scope s JOIN assets a ON a.content_id=s.content_id JOIN files f ON f.id=s.file_id WHERE '+where
+    total=db.execute(cte+' SELECT count(*)'+base,p).fetchone()[0]
+    extra=''; args=list(p)
+    if cursor: extra=' AND a.id '+('<' if reverse else '>')+' ?'; args.append(int(cursor))
+    rows=asdicts(db.execute(cte+' SELECT a.id,a.width,a.height,a.capture_date,f.relative_path,f.extension,f.root_id'+base+extra+' ORDER BY a.id '+('DESC' if reverse else 'ASC')+' LIMIT ?',args+[limit+1]))
+    more=len(rows)>limit; rows=rows[:limit]
+    return {'items':rows,'total':total,'next_cursor':rows[-1]['id'] if more else None}
+
+def folders(db,q):
+    root=int(arg(q,'root')); parent=arg(q,'parent').strip('/')
+    prefix=parent+'/' if parent else ''
+    result={}
+    for r in db.execute("SELECT parent_path,count(*) n FROM files WHERE root_id=? AND kind='image' AND state='present' GROUP BY parent_path",(root,)):
+        path=r['parent_path']
+        if path=='.' or not path.startswith(prefix) or path==parent: continue
+        rest=path[len(prefix):]; head,_,tail=rest.partition('/')
+        if not head: continue
+        item=result.setdefault(head,{'name':head,'path':prefix+head,'count':0,'children':False})
+        item['count']+=r['n']; item['children'] |= bool(tail)
+    return sorted(result.values(),key=lambda x:x['name'].casefold())
+
+def tags(db,q):
+    term=arg(q,'q').strip()
+    # Group flat and hierarchical separately; omit the generic st root only from suggestions.
+    pattern='%'+term.replace('!','!!').replace('%','!%').replace('_','!_')+'%'
+    return asdicts(db.execute("""SELECT t.name,t.kind,count(DISTINCT at.asset_id) count
+        FROM tags t JOIN asset_tags at ON at.tag_id=t.id
+        WHERE t.name LIKE ? ESCAPE '!' AND t.name!='st'
+        GROUP BY t.id ORDER BY count DESC,t.name LIMIT 100""",(pattern,)))
+
+def detail(db,aid):
+    row=db.execute('SELECT a.*,c.sha256,c.size,c.metadata_json,c.metadata_error FROM assets a JOIN contents c ON c.id=a.content_id WHERE a.id=?',(aid,)).fetchone()
+    if not row: return None
+    d=dict(row); d['metadata']=json.loads(d.pop('metadata_json'))
+    d['files']=asdicts(db.execute("""SELECT f.id,f.relative_path,f.extension,f.state,f.size,r.label root,r.base_path,r.status root_status
+      FROM files f JOIN storage_roots r ON r.id=f.root_id WHERE f.content_id=? AND f.kind='image' ORDER BY f.state='present' DESC,f.relative_path""",(d['content_id'],)))
+    d['tags']=asdicts(db.execute("""SELECT t.name,t.kind FROM asset_tags at JOIN tags t ON t.id=at.tag_id WHERE at.asset_id=? ORDER BY t.kind,t.name""",(aid,)))
+    d['sidecars']=asdicts(db.execute("""SELECT DISTINCT x.relative_path,r.label root,s.method,c.metadata_error FROM files f JOIN sidecars s ON s.image_file_id=f.id JOIN files x ON x.id=s.sidecar_file_id JOIN storage_roots r ON r.id=x.root_id JOIN contents c ON c.id=x.content_id WHERE f.content_id=? AND f.state='present' AND x.state='present'""",(d['content_id'],)))
+    return d
+
+def source(db,aid):
+    for r in db.execute("""SELECT f.*,r.base_path,c.sha256 FROM assets a JOIN files f ON f.content_id=a.content_id JOIN storage_roots r ON r.id=f.root_id JOIN contents c ON c.id=f.content_id WHERE a.id=? AND f.kind='image' AND f.state='present' ORDER BY f.id""",(aid,)):
+        try:
+            root=Path(r['base_path']).resolve(strict=True)
+            rel=PurePosixPath(r['relative_path'])
+            if rel.is_absolute() or '..' in rel.parts: continue
+            path=(root/Path(*rel.parts)).resolve(strict=True)
+            if not path.is_relative_to(root) or not path.is_file(): continue
+            st=path.stat()
+            if st.st_size!=r['size'] or st.st_mtime_ns!=r['mtime_ns']: continue
+            return path
+        except (OSError,ValueError): continue
+    raise FileNotFoundError('Original fehlt oder wurde verändert. Bitte neu scannen.')
+
+def render(db,cache,aid,kind):
+    row=db.execute('SELECT c.sha256 FROM assets a JOIN contents c ON a.content_id=c.id WHERE a.id=?',(aid,)).fetchone()
+    if not row: raise FileNotFoundError('Unbekanntes Bild')
+    sha=row['sha256']
+    if len(sha)!=64 or any(c not in '0123456789abcdef' for c in sha): raise ValueError('Ungültiger Hash')
+    target=cache/'v1'/kind/sha[:2]/(sha+'.jpg')
+    if target.is_file(): return target
+    with RENDER_SLOTS:
+        if target.is_file(): return target
+        path=source(db,aid)
+        target.parent.mkdir(parents=True,exist_ok=True)
+        tmp=None
+        try:
+            with Image.open(path) as im:
+                im.draft('RGB',(SIZES[kind],SIZES[kind]))
+                im=ImageOps.exif_transpose(im)
+                im.thumbnail((SIZES[kind],SIZES[kind]),Image.Resampling.LANCZOS)
+                if 'A' in im.getbands() or 'transparency' in im.info:
+                    rgba=im.convert('RGBA'); bg=Image.new('RGB',rgba.size,(30,33,38)); bg.paste(rgba,mask=rgba.getchannel('A')); im=bg
+                else: im=im.convert('RGB')
+                with NamedTemporaryFile(dir=target.parent,suffix='.tmp',delete=False) as f:
+                    tmp=Path(f.name); im.save(f,format='JPEG',quality=84 if kind=='thumb' else 91)
+                os.replace(tmp,target)
+        finally:
+            if tmp and tmp.exists(): tmp.unlink()
+    return target
+
+class Handler(BaseHTTPRequestHandler):
+    def send_data(self,data,mime,status=200,cache='no-store'):
+        self.send_response(status); self.send_header('Content-Type',mime); self.send_header('Content-Length',str(len(data))); self.send_header('Cache-Control',cache); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Referrer-Policy','no-referrer'); self.send_header('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'"); self.end_headers(); self.wfile.write(data)
+    def json(self,data,status=200): self.send_data(json.dumps(data,ensure_ascii=False).encode(),'application/json; charset=utf-8',status)
+    def do_GET(self):
+        try:
+            host=self.headers.get('Host','').split(':')[0].lower()
+            if host not in self.server.allowed_hosts: self.json({'error':'Nur lokaler Zugriff'},403); return
+            url=urlsplit(self.path); q=parse_qs(url.query); path=url.path
+            static={'/':('index.html','text/html'),'/app.js':('app.js','application/javascript'),'/style.css':('style.css','text/css')}
+            if path in static:
+                f,mime=static[path]; self.send_data((WEB/f).read_bytes(),mime+'; charset=utf-8'); return
+            with closing(database(self.server.db_path)) as db:
+                if path=='/api/roots':
+                    self.json(asdicts(db.execute("""SELECT r.id,r.label,r.status,r.base_path,(SELECT count(*) FROM files f WHERE f.root_id=r.id AND f.kind='image' AND f.state='present') count FROM storage_roots r ORDER BY r.label"""))); return
+                if path=='/api/folders': self.json(folders(db,q)); return
+                if path=='/api/tags': self.json(tags(db,q)); return
+                if path=='/api/gallery': self.json(gallery(db,q)); return
+                parts=path.strip('/').split('/')
+                if len(parts)==3 and parts[0]=='api' and parts[1] in ('detail','thumb','preview'):
+                    kind=parts[1]; aid=int(parts[2])
+                    if kind=='detail':
+                        item=detail(db,aid); self.json(item or {'error':'Bild nicht gefunden'},200 if item else 404); return
+                    f=render(db,self.server.cache,aid,kind)
+                    self.send_data(f.read_bytes(),'image/jpeg',cache='private, max-age=3600'); return
+            self.json({'error':'Nicht gefunden'},404)
+        except (BrokenPipeError,ConnectionResetError): pass
+        except FileNotFoundError as e: self.json({'error':str(e)},404)
+        except (ValueError,TypeError) as e: self.json({'error':str(e)},400)
+        except (OSError,sqlite3.Error,Image.DecompressionBombError) as e: self.json({'error':str(e)},422)
+        except Exception as e:
+            self.log_error('%s',e); self.json({'error':'Interner Fehler'},500)
+    def log_message(self,fmt,*args):
+        if '/api/thumb/' not in str(args) and '/api/preview/' not in str(args): super().log_message(fmt,*args)
+
+def main():
+    p=argparse.ArgumentParser(description='PhotoLab lokale Galerie')
+    p.add_argument('--db',default=os.getenv('PHOTOLAB_DB','data/photolab.sqlite'))
+    p.add_argument('--port',type=int,default=8765); p.add_argument('--no-browser',action='store_true')
+    p.add_argument('--host', default='127.0.0.1')
+    p.add_argument('--allow-host', action='append', default=[])
+    a=p.parse_args(); db_path=Path(a.db).resolve()
+    if not db_path.is_file(): p.error(f'Datenbank nicht gefunden: {db_path}')
+    with closing(database(db_path)) as db:
+        if db.execute('PRAGMA user_version').fetchone()[0]!=1: p.error('PhotoLab Schema-Version 1 erforderlich')
+        roots=[Path(r[0]).resolve() for r in db.execute('SELECT base_path FROM storage_roots')]
+    cache=db_path.parent/'gallery-cache'
+    if any(cache.resolve().is_relative_to(r) for r in roots): p.error('Cache darf nicht im Fotoarchiv liegen')
+    with ThreadingHTTPServer((a.host, a.port), Handler) as server:
+        server.allowed_hosts = {
+            '127.0.0.1',
+            'localhost',
+            a.host,
+            *a.allow_host
+        }
+        server.db_path=db_path; server.cache=cache
+        url=f'http://127.0.0.1:{server.server_port}/'
+        print(f'PhotoLab Galerie: {url}',flush=True)
+        if not a.no_browser: threading.Timer(.3,lambda:webbrowser.open(url)).start()
+        try: server.serve_forever()
+        except KeyboardInterrupt: pass
+
+if __name__=='__main__': main()

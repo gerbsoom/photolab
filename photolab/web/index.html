@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PhotoLab – Galerie</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body>
+<header><div class="brand"><span class="logo">◈</span> PhotoLab <small>Galerie</small></div><form id="search"><input id="tagInput" list="suggestions" placeholder="Tag hinzufügen, z. B. mineral" autocomplete="off" aria-label="Schlagwort"><datalist id="suggestions"></datalist><button type="submit" class="primary">Hinzufügen</button></form><button id="refresh" title="Index erneut lesen">↻ Aktualisieren</button></header>
+<div class="layout">
+<aside class="nav"><section><div class="heading">Verzeichnisse</div><button id="all" class="folder active">▣ Alle Bilder</button><div id="roots"></div></section><section><div class="heading">Schlagwörter <small>global</small></div><input id="tagFilter" type="search" placeholder="Tags filtern" aria-label="Schlagwörter filtern"><div id="tagList"></div></section></aside>
+<main><div class="toolbar"><div><div id="breadcrumb">Alle Bilder</div><h1 id="total">Lade Galerie…</h1></div><div class="tools"><select id="sort" aria-label="Sortierung"><option value="desc">Index-ID absteigend</option><option value="asc">Index-ID aufsteigend</option></select><label class="size">Kachelgröße <input id="size" type="range" min="115" max="300" value="185"></label></div></div>
+<div class="filters"><div id="chips"></div><select id="mode" aria-label="Tag-Verknüpfung"><option value="and">Alle Tags (AND)</option><option value="or">Ein Tag (OR)</option></select><input id="name" type="search" placeholder="Dateiname / Pfad" aria-label="Dateiname oder Pfad"><button id="clear" title="Alle Filter zurücksetzen">Filter leeren</button></div>
+<div id="status" role="status"></div><div id="grid" tabindex="0" aria-label="Bildergalerie"></div><footer><button id="prev">‹ Zurück</button><span id="page">Seite 1</span><button id="next">Weiter ›</button></footer></main>
+<aside class="details"><div class="heading">Bilddetails <button id="closeDetails" title="Auswahl schließen">×</button></div><div id="detail"><p class="muted">Wähle ein Bild aus, um Tags, Dateien und Metadaten zu sehen.</p></div></aside>
+</div>
+<dialog id="lightbox"><div class="lighthead"><button id="lightPrev">‹</button><span id="lightTitle"></span><button id="lightNext">›</button><button id="lightClose">Schließen ×</button></div><img id="lightImg" alt="Große Bildvorschau"></dialog>
+</body></html>

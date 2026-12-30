@@ -76,3 +76,7 @@ python -m unittest discover -s tests -v
 ```
 
 Getestet mit synthetischen JPEGs/XMPs: inkrementeller Scan, Umbenennung/Verschiebung, Duplikate, XMP-Änderung, Offline-Root, RAW-Exclusion, explizite Sidecars, Hash-Verifikation und Root-Überlappung. Zusätzlich wurden 34 echte XMP-Dateien aus dem bereitgestellten Archiv erfolgreich geparst (347 flache Tag-Zuweisungen inklusive `st`). Das Archiv enthielt keine Originalbilder für einen vollständigen realen End-to-End-Test. Windows, echte RAW-Decodierung und große Bestände wurden hier nicht praktisch getestet.
+
+## Phase 2: Galerie
+
+Siehe [PHASE2.md](PHASE2.md) für Installation, Start, Funktionen und Tests.
