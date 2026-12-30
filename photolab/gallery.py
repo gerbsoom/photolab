@@ -7,10 +7,14 @@ from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit, parse_qs
 from PIL import Image, ImageOps
+from .series import series_groups, series_rules
 
 WEB = Path(__file__).with_name('web')
 SIZES = {'thumb': 320, 'preview': 1600}
 RENDER_SLOTS = threading.BoundedSemaphore(3)
+GALLERY_FIELDS = 'a.id,a.width,a.height,a.capture_date,f.relative_path,f.extension,f.root_id'
+GALLERY_SCOPE = ' FROM scope s JOIN assets a ON a.content_id=s.content_id JOIN files f ON f.id=s.file_id WHERE '
+GALLERY_DATE = "datetime(trim(replace(substr(a.capture_date,1,10),':','-')||' '||substr(a.capture_date,12,8)))"
 
 def database(path):
     db = sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro', uri=True, timeout=10)
@@ -65,7 +69,7 @@ def gallery(db,q):
     order=arg(q,'order','desc')
     reverse=order not in ('asc','date_asc')
     cursor=arg(q,'cursor')
-    base=' FROM scope s JOIN assets a ON a.content_id=s.content_id JOIN files f ON f.id=s.file_id WHERE '+where
+    base=GALLERY_SCOPE+where
     total=db.execute(cte+' SELECT count(*)'+base,p).fetchone()[0]
     extra=''; args=list(p)
     op='<' if reverse else '>'
@@ -74,8 +78,7 @@ def gallery(db,q):
     if order in ('date_desc','date_asc'):
         # Compare local timestamps as stored in the index, with unknown dates last.
         fallback="''" if reverse else "'~'"
-        date="datetime(trim(replace(substr(a.capture_date,1,10),':','-')||' '||substr(a.capture_date,12,8)))"
-        date=f'coalesce({date},{fallback})'
+        date=f'coalesce({GALLERY_DATE},{fallback})'
         sort=f'{date} {direction}, a.id {direction}'
         if cursor:
             previous=db.execute(f'SELECT {date} FROM assets a WHERE id=?',(int(cursor),)).fetchone()
@@ -85,9 +88,60 @@ def gallery(db,q):
     elif cursor:
         extra=f' AND a.id {op} ?'
         args.append(int(cursor))
-    rows=asdicts(db.execute(cte+' SELECT a.id,a.width,a.height,a.capture_date,f.relative_path,f.extension,f.root_id'+base+extra+' ORDER BY '+sort+' LIMIT ?',args+[limit+1]))
+    rows=asdicts(db.execute(cte+' SELECT '+GALLERY_FIELDS+base+extra+' ORDER BY '+sort+' LIMIT ?',args+[limit+1]))
     more=len(rows)>limit; rows=rows[:limit]
     return {'items':rows,'total':total,'next_cursor':rows[-1]['id'] if more else None}
+
+
+def matching_photos(db, q):
+    cte, params, where = selection(q)
+    order = arg(q, 'order', 'desc')
+    direction = 'ASC' if order in ('asc', 'date_asc') else 'DESC'
+    sort = f'a.id {direction}'
+    if order in ('date_desc', 'date_asc'):
+        sort = f'{GALLERY_DATE} {direction} NULLS LAST, {sort}'
+    return asdicts(db.execute(cte + ' SELECT ' + GALLERY_FIELDS + GALLERY_SCOPE + where + ' ORDER BY ' + sort, params))
+
+
+def photo_page(items, q):
+    limit = min(180, max(1, int(arg(q, 'limit', '120'))))
+    start = 0
+    if cursor := arg(q, 'cursor'):
+        anchor = int(cursor)
+        for index, item in enumerate(items):
+            if item['id'] == anchor:
+                start = index + 1
+                break
+        else:
+            raise ValueError('Cursor nicht mehr vorhanden. Bitte die Ansicht aktualisieren.')
+    page = items[start:start + limit]
+    next_cursor = page[-1]['id'] if start + limit < len(items) else None
+    return {'items': page, 'next_cursor': next_cursor}
+
+
+def grouped_gallery(db, q):
+    groups = series_groups(db, series_rules(q))
+    photos = {photo['id']: photo for photo in matching_photos(db, q)}
+    cards = dict(photos)
+    for group in groups:
+        matches = [cards.pop(asset_id) for asset_id in group if asset_id in cards]
+        if matches:
+            representative = matches[0]
+            cards[representative['id']] = {
+                **representative, 'series_id': group[0],
+                'series_count': len(matches), 'series_size': len(group),
+            }
+
+    ordered = [cards[asset_id] for asset_id in photos if asset_id in cards]
+    return {**photo_page(ordered, q), 'total': len(photos), 'card_total': len(ordered)}
+
+
+def gallery_series(db, q, asset_id):
+    groups = series_groups(db, series_rules(q))
+    group = next((members for members in groups if asset_id in members), [])
+    matches = {photo['id']: photo for photo in matching_photos(db, q)} if group else {}
+    items = [matches[member] for member in group if member in matches]
+    return {**photo_page(items, q), 'total': len(items), 'series_size': len(group)}
 
 def folders(db,q):
     root=int(arg(q,'root')); parent=arg(q,'parent').strip('/')
@@ -187,8 +241,14 @@ class Handler(BaseHTTPRequestHandler):
                     self.json(asdicts(db.execute("""SELECT r.id,r.label,r.status,r.base_path,(SELECT count(*) FROM files f WHERE f.root_id=r.id AND f.kind='image' AND f.state='present') count FROM storage_roots r ORDER BY r.label"""))); return
                 if path=='/api/folders': self.json(folders(db,q)); return
                 if path=='/api/tags': self.json(tags(db,q)); return
-                if path=='/api/gallery': self.json(gallery(db,q)); return
+                if path=='/api/gallery':
+                    results = grouped_gallery(db, q) if arg(q, 'view') == 'series' else gallery(db, q)
+                    self.json(results)
+                    return
                 parts=path.strip('/').split('/')
+                if len(parts)==3 and parts[:2]==['api','series']:
+                    self.json(gallery_series(db, q, int(parts[2])))
+                    return
                 if len(parts)==3 and parts[0]=='api' and parts[1] in ('detail','thumb','preview','full','related'):
                     kind=parts[1]; aid=int(parts[2])
                     if kind=='related':
@@ -205,7 +265,7 @@ class Handler(BaseHTTPRequestHandler):
                     f=render(db,self.server.cache,aid,kind)
                     self.send_data(f.read_bytes(),'image/jpeg',cache='private, max-age=3600'); return
             self.json({'error':'Nicht gefunden'},404)
-        except (BrokenPipeError,ConnectionResetError): pass
+        except ConnectionError: pass
         except FileNotFoundError as e: self.json({'error':str(e)},404)
         except (ValueError,TypeError) as e: self.json({'error':str(e)},400)
         except (OSError,sqlite3.Error,Image.DecompressionBombError) as e: self.json({'error':str(e)},422)

@@ -36,12 +36,20 @@ Im Detailpanel gibt es **Verwandte Aufnahmen**:
 
 Wichtig: Ein GPS-Punkt ist der **Aufnahmeort**, nicht der Fundort. Zu Hause gereinigte Steine können dem Fundort später manuell oder durch bestätigte Ähnlichkeits-/Zeitvorschläge zugeordnet werden. Gleiches gilt für Fotos ohne GPS. Niemals Fundorte aus Bildähnlichkeit automatisch als Tatsache speichern.
 
+## Zeitliche Bildserien
+
+**Bildserien gruppieren** zeigt eine Repräsentativaufnahme je Serie und lässt einzelne Bilder sichtbar. Die früheste Aufnahme, die zu den aktiven Filtern passt, repräsentiert die Serie. Aufklappen zeigt alle passenden Aufnahmen in Zeitreihenfolge. Ein Zähler zeigt bei aktiven Filtern, wie viele Bilder der Serie passen. **Bildserie** im Bilddetail öffnet die vollständige Serie auch aus der Einzelbildansicht.
+
+Die Startwerte unter **Serieneinstellungen** sind fünf Minuten maximale Aufnahmepause, 30 Minuten maximale Gesamtdauer und mindestens drei Bilder. **Anwenden** übernimmt die Werte für die laufende Seite. Die Konfiguration lässt sich als JSON kopieren.
+
+Die Galerie berechnet die Serien aus den Aufnahmezeiten im bestehenden Index. Für fehlende Zeitwerte kommen datierte `PXL_`- und `IMG_`-Dateinamen als Ersatz infrage. Explizite Zeitoffsets und `PXL_`-UTC werden auf einer gemeinsamen UTC-Zeitachse verglichen. Zeitwerte unbekannter Zeitzone bilden eine eigene Zeitachse. Bilder ohne verwertbare Aufnahmezeit bleiben Einzelbilder. Tags, GPS und visuelle Merkmale beeinflussen die Erkennung in diesem Schritt nicht. Ein Merkmalslauf ist dafür nicht nötig.
+
 ## Noch offen
 
-- 3.3: echte zeitliche Sitzungen und räumliche Cluster (wiederkehrende Besuche, über Jahre), sinnvolle Regeln für GPS-Ausreißer, maximalen Cluster-Durchmesser und Transitivität. Kartenintegration optional, Datenschutz und Offline-Strategie klären.
-- 3.4: Serien in Galerie auf-/zuklappen, repräsentatives Bild, Filter und stabile Gruppen-IDs.
+- Tourvorschläge und räumliche Fundstellen-Cluster aus wiederkehrenden Besuchen, mit Regeln für GPS-Ausreißer, maximalen Cluster-Durchmesser und Transitivität. Lokale Leaflet-Ansicht mit zuschaltbaren Online-Kacheln.
+- Persistierte Gruppen mit stabilen IDs, Mitgliedschaften und Analyseläufen sowie die chronologische Ansicht nach Jahr, Monat, Tag und Tour.
 - 3.5: Kalibrieren anhand realer Fotos, insbesondere nass/trocken und dreckig/gewaschen; Perspektiven können pHash stark verändern.
-- Zeitnormalisierung (EXIF OffsetTimeOriginal, PXL-Zeit UTC, lokale Zeitzonen) und robustere RAW-EXIF-Extraktion.
+- EXIF-Pflege im Scanner (insbesondere separate `OffsetTimeOriginal`-Felder) sowie robustere RAW-EXIF-Extraktion.
 - Optimierung der Merkmalsberechnung, Cache-Begrenzung, Touch-Pinch, echte Originaldatei-Ansicht.
 - Analyse-DB hat noch keine persistierten Gruppen; keine all-pairs-Distanzen im Index.
 - Manuelle Abnahme der Oberfläche sowie Touch-, Speicher- und Performance-Tests stehen aus.
