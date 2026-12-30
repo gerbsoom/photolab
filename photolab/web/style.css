@@ -38,3 +38,11 @@
 .map-point-button { border-inline-start-width: 4px; }
 .capture-point { border-inline-start-color: #4eb4ff; }
 .findspot-point { border-inline-start-color: #f5ae46; }
+#tourBox [hidden], #tourBox p:empty { display: none; }
+#tourBox h2 { font-size: 16px; }
+#tourBox .photo-map-header, .group-form { margin-bottom: 12px; }
+.group-form input[type="number"] { width: 7em; }
+.tour-card { display: grid; min-width: 0; gap: 4px; }
+.tour-pick { font-size: 13px; }
+#tourBody .series-photos ~ button { margin-top: 8px; }
+.map-popup button { margin-top: 8px; }

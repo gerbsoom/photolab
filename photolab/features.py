@@ -120,5 +120,18 @@ def related(db,index_path,aid,mode='visual',threshold=8,radius=30,minutes=5,limi
 def main():
     p=argparse.ArgumentParser(description='PhotoLab Phase 3 Merkmalsindex'); p.add_argument('--db',default=os.getenv('PHOTOLAB_DB','data/photolab.sqlite'))
     sub=p.add_subparsers(dest='command',required=True); s=sub.add_parser('scan'); s.add_argument('--force',action='store_true')
-    a=p.parse_args(); print(json.dumps(analyze(a.db,a.force),indent=2))
+    calibration = sub.add_parser('calibrate', help='Beschriftete Bildpaare auswerten')
+    calibration.add_argument('pairs', type=Path)
+    calibration.add_argument('--threshold', type=int, default=8)
+    calibration.add_argument('--sweep', action='store_true')
+    a=p.parse_args()
+    try:
+        if a.command == 'scan':
+            result = analyze(a.db, a.force)
+        else:
+            from .calibration import calibrate
+            result = calibrate(a.db, a.pairs, a.threshold, a.sweep)
+    except (ValueError, FileNotFoundError, sqlite3.Error) as error:
+        p.error(str(error))
+    print(json.dumps(result, indent=2))
 if __name__=='__main__': main()

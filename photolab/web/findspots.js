@@ -4,10 +4,11 @@ let findspotAsset = null;
 let findspotRadius = $('findspotRadiusForm').elements.radius.valueAsNumber;
 let findspotRequest = 0;
 
-function openFindspots(asset = null) {
+function openFindspots(asset = null, key = null) {
     findspotAsset = asset;
     $('findspotBox').showModal();
-    showFindspotList();
+    if (key) showFindspot(key);
+    else showFindspotList();
 }
 
 function findspotStats(spot) {
@@ -15,10 +16,6 @@ function findspotStats(spot) {
         fmt(spot.visit_days) + (spot.visit_days === 1 ? ' Besuchstag' : ' Besuchstage')];
     if (spot.first_day) parts.push(spot.first_day === spot.last_day ? spot.first_day : spot.first_day + ' – ' + spot.last_day);
     return parts.join(' · ');
-}
-
-function findspotPost(path, body) {
-    return api(path, null, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
 }
 
 function assignmentControls(data, spots, request) {
@@ -45,7 +42,7 @@ function assignmentControls(data, spots, request) {
         event.preventDefault();
         submit.disabled = true;
         try {
-            await findspotPost('/api/findspots/assignment/' + asset, {spot:list.value || null});
+            await postJson('/api/findspots/assignment/' + asset, {spot:list.value || null});
             if (request === findspotRequest) showFindspotList('Zuordnung gespeichert.');
         } catch (error) {
             if (request === findspotRequest) $('findspotStatus').textContent = error.message;
@@ -124,7 +121,7 @@ function saveFindspotForm(spot, request) {
         event.preventDefault();
         submit.disabled = true;
         try {
-            const data = await findspotPost('/api/findspots', {candidate:spot.key, name:name.value, radius:spot.radius});
+            const data = await postJson('/api/findspots', {candidate:spot.key, name:name.value, radius:spot.radius});
             if (request === findspotRequest) showFindspot(data.key);
         } catch (error) {
             if (request === findspotRequest) $('findspotStatus').textContent = error.message;
@@ -156,7 +153,13 @@ function showFindspot(key) {
             const spot = data.spot;
             $('findspotTitle').textContent = spot.name || 'GPS-Vorschlag';
             $('findspotStatus').textContent = findspotStats(spot) + ' · Radius ' + spot.radius + ' m';
-            if (!spot.name && !actions.hasChildNodes()) actions.replaceChildren(saveFindspotForm(spot, request));
+            if (!actions.hasChildNodes()) {
+                if (!spot.name) actions.append(saveFindspotForm(spot, request));
+                actions.append(button('In Kartenübersicht öffnen', '', () => {
+                    $('findspotBox').close();
+                    openMapOverview(spot.key, 'spot');
+                }));
+            }
             for (const photo of data.items) {
                 const tile = photoTile(photo, () => { $('findspotBox').close(); select(photo.id); }, false);
                 const label = {gps:'GPS-Aufnahmeort', manual:'Manuell zugeordnet', both:'GPS-Aufnahmeort · manuell zugeordnet'};

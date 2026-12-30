@@ -5,6 +5,7 @@ const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className
 const fmt=v=>Number(v).toLocaleString('de-DE');
 const bytes=v=>v<1024? v+' B':v<1048576?(v/1024).toFixed(1)+' KB':(v/1048576).toFixed(1)+' MB';
 async function api(path,params,options){const q=new URLSearchParams();for(const [k,v] of Object.entries(params||{})){if(Array.isArray(v))v.forEach(x=>q.append(k,x));else if(v!==null&&v!==undefined&&v!=='')q.append(k,v)}const r=await fetch(path+(q.size?'?'+q:''),options);const j=await r.json();if(!r.ok)throw Error(j.error||r.status);return j}
+function postJson(path,body){return api(path,null,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})}
 function debounce(fn,ms=250){let t;return(...a)=>{clearTimeout(t);t=setTimeout(()=>fn(...a),ms)}}
 function button(text,cls,action,title){const b=el('button',cls,text);b.type='button';b.onclick=action;if(title)b.title=title;return b}
 function addTag(tag,exclude=false){tag=tag.trim();if(!tag)return;const other=exclude?'tags':'exclude',target=exclude?'exclude':'tags';state[other]=state[other].filter(x=>x.toLowerCase()!==tag.toLowerCase());if(!state[target].some(x=>x.toLowerCase()===tag.toLowerCase()))state[target].push(tag);$('tagInput').value='';reset()}
@@ -31,6 +32,12 @@ function readSeriesRules() {
 }
 
 let seriesRules = readSeriesRules();
+function readTourRules() {
+    const fields = $('tourRulesForm').elements;
+    return {tour_gap_min:fields.gap.valueAsNumber, tour_duration_min:fields.duration.valueAsNumber,
+        tour_radius_m:fields.radius.valueAsNumber};
+}
+let tourRules = readTourRules();
 
 function photoTile(photo, onSelect = () => select(photo.id), showViewer = true) {
     const tile = button('', 'photo', onSelect, photo.relative_path);
@@ -49,7 +56,7 @@ function photoTile(photo, onSelect = () => select(photo.id), showViewer = true) 
     return tile;
 }
 
-function seriesPhotos(container, assetId, params, makeTile) {
+function groupPhotos(container, path, params, makeTile, onData = () => {}) {
     const tiles = el('div', 'series-photos');
     const status = el('p', 'muted');
     status.setAttribute('role', 'status');
@@ -59,17 +66,18 @@ function seriesPhotos(container, assetId, params, makeTile) {
 
     async function load() {
         more.hidden = true;
-        status.textContent = 'Lade Bildserie…';
+        status.textContent = 'Lade Aufnahmen…';
         try {
-            const data = await api('/api/series/' + assetId, {...params, cursor, limit:120});
+            const data = await api(path, {...params, cursor, limit:120});
             if (tiles.parentNode !== container) return;
+            onData(data);
             tiles.append(...data.items.map(makeTile));
             cursor = data.next_cursor;
-            status.textContent = data.total ? '' : 'Keine Bildserie für diese Auswahl erkannt.';
+            status.textContent = data.total ? '' : 'Keine Aufnahmen für diese Auswahl gefunden.';
             more.textContent = 'Weitere Bilder';
             more.hidden = cursor === null;
         } catch (error) {
-            status.textContent = 'Bildserie konnte nicht geladen werden: ' + error.message;
+            status.textContent = 'Aufnahmen konnten nicht geladen werden: ' + error.message;
             more.textContent = 'Erneut versuchen';
             more.hidden = false;
         }
@@ -77,15 +85,17 @@ function seriesPhotos(container, assetId, params, makeTile) {
     load();
 }
 
-function seriesCard(photo, params) {
+function photoGroupCard(photo, params) {
     const card = el('div', 'series-card');
     const cover = photoTile(photo);
     const panel = el('div', 'series-panel');
-    panel.id = 'series-' + photo.series_id;
+    const isSeries = photo.series_id !== undefined;
+    const endpoint = isSeries ? '/api/series/' + photo.series_id : '/api/chronology/' + photo.chrono_key;
+    panel.id = isSeries ? 'series-' + photo.series_id : 'chrono-' + photo.chrono_key;
     panel.hidden = true;
-    const count = photo.series_count === photo.series_size ? fmt(photo.series_size) :
-        fmt(photo.series_count) + ' von ' + fmt(photo.series_size);
-    const label = 'Serie · ' + count + ' Bilder';
+    const count = isSeries && photo.series_count !== photo.series_size ?
+        fmt(photo.series_count) + ' von ' + fmt(photo.series_size) : fmt(photo.series_size ?? photo.chrono_count);
+    const label = (isSeries ? 'Serie' : photo.chrono_label) + ' · ' + count + (count === '1' ? ' Bild' : ' Bilder');
     const toggle = button(label + ' anzeigen', '', () => {
         const open = panel.hidden;
         panel.hidden = !open;
@@ -93,7 +103,7 @@ function seriesCard(photo, params) {
         card.classList.toggle('expanded', open);
         toggle.setAttribute('aria-expanded', String(open));
         toggle.textContent = label + (open ? ' einklappen' : ' anzeigen');
-        if (open && !panel.hasChildNodes()) seriesPhotos(panel, photo.series_id, params, item => photoTile(item));
+        if (open && !panel.hasChildNodes()) groupPhotos(panel, endpoint, params, item => photoTile(item));
     });
     toggle.setAttribute('aria-expanded', 'false');
     toggle.setAttribute('aria-controls', panel.id);
@@ -103,7 +113,7 @@ function seriesCard(photo, params) {
 
 function openSeries(assetId) {
     $('seriesBox').showModal();
-    seriesPhotos($('seriesPhotos'), assetId, seriesRules, photo => photoTile(photo, () => {
+    groupPhotos($('seriesPhotos'), '/api/series/' + assetId, seriesRules, photo => photoTile(photo, () => {
         $('seriesBox').close();
         select(photo.id);
     }, false));
@@ -111,25 +121,31 @@ function openSeries(assetId) {
 
 async function loadGallery() {
     const request = ++state.request;
-    const grouped = $('groupSeries').checked;
+    const period = $('chronologyPeriod').value;
+    const view = period ? 'chronology' : $('groupSeries').checked ? 'series' : '';
+    const sort = $('sort');
+    for (const option of sort.options) {
+        option.disabled = Boolean(period) && !option.value.startsWith('date_');
+    }
+    if (sort.selectedOptions[0]?.disabled) sort.value = 'date_desc';
     const filters = galleryFilters();
-    const options = grouped ? {...filters, ...seriesRules, view:'series'} : filters;
+    const options = {...filters, ...seriesRules, ...tourRules, view, period, order:sort.value};
     $('status').textContent = 'Suche im Index…';
     $('prev').disabled = $('next').disabled = true;
     $('grid').replaceChildren();
     const start = performance.now();
     try {
-        const data = await api('/api/gallery', {...options, order:$('sort').value, cursor:state.cursor, limit:120});
+        const data = await api('/api/gallery', {...options, cursor:state.cursor, limit:120});
         if (request !== state.request) return;
         state.next = data.next_cursor;
         $('total').textContent = fmt(data.total) + (data.total === 1 ? ' Bild' : ' Bilder');
         $('breadcrumb').textContent = state.root === null ? 'Alle Bilder' : state.label + (state.folder ? ' / ' + state.folder : '');
-        const count = grouped ? fmt(data.items.length) + ' von ' + fmt(data.card_total) + ' Kacheln' : fmt(data.items.length) + ' Bilder';
+        const count = view ? fmt(data.items.length) + ' von ' + fmt(data.card_total) + ' Kacheln' : fmt(data.items.length) + ' Bilder';
         $('page').textContent = 'Seite ' + (state.history.length + 1) + ' · ' + count;
         $('prev').disabled = !state.history.length;
         $('next').disabled = data.next_cursor === null;
         $('status').textContent = 'Indexabfrage: ' + Math.round(performance.now() - start) + ' ms';
-        const cards = data.items.map(photo => photo.series_id ? seriesCard(photo, options) : photoTile(photo));
+        const cards = data.items.map(photo => photo.series_id || photo.chrono_key ? photoGroupCard(photo, options) : photoTile(photo));
         if (!cards.length) cards.push(el('div', 'empty', 'Keine Bilder für diese Filter gefunden.'));
         $('grid').replaceChildren(...cards);
         document.querySelector('main').scrollTop = 0;
@@ -143,7 +159,7 @@ async function loadGallery() {
 function block(parent,title){const d=el('div','detail-block');d.append(el('div','heading',title));parent.append(d);return d}
 function textRows(parent,pairs){const kv=el('div','kv');for(const [k,v] of pairs){if(v===null||v===undefined||v==='')continue;kv.append(el('div','',k),el('div','',typeof v==='object'?JSON.stringify(v):String(v)))}parent.append(kv)}
 async function select(id){state.selected=id;const n=++state.detailRequest;for(const b of $('grid').querySelectorAll('.photo'))b.classList.toggle('selected',Number(b.dataset.id)===id);const selected=visibleTiles().find(tile=>Number(tile.dataset.id)===id);if(selected)selected.scrollIntoView({block:'nearest'});$('detail').replaceChildren(el('p','muted','Lade Bilddetails…'));if($('lightbox').open)updateLight(id);
-try{const d=await api('/api/detail/'+id);if(n!==state.detailRequest)return;const out=$('detail');out.replaceChildren();const img=el('img','detail-image');img.alt='Vorschau';img.src='/api/preview/'+id;img.onclick=()=>openLight(id);img.onerror=()=>{img.replaceWith(el('p','error','Vorschau nicht verfügbar (Format, Offline-Datenträger oder Datei geändert).'))};out.append(img,el('div','detail-title',d.files[0]?.relative_path.split('/').pop()||'Bild '+id));const previewActions=el('div','tools');previewActions.append(button('Große Vorschau','',()=>openLight(id)),button('Karte','',()=>openPhotoMap(id)));out.append(previewActions); const rel=block(out,'Erkundung');const actions=el('div','tools');actions.append(button('Verwandte Aufnahmen','',()=>openRelated(id)),button('Bildserie','',()=>openSeries(id)),button('Fundstelle zuordnen','',()=>openFindspots(id)));rel.append(actions);
+try{const d=await api('/api/detail/'+id);if(n!==state.detailRequest)return;const out=$('detail');out.replaceChildren();const img=el('img','detail-image');img.alt='Vorschau';img.src='/api/preview/'+id;img.onclick=()=>openLight(id);img.onerror=()=>{img.replaceWith(el('p','error','Vorschau nicht verfügbar (Format, Offline-Datenträger oder Datei geändert).'))};out.append(img,el('div','detail-title',d.files[0]?.relative_path.split('/').pop()||'Bild '+id));const previewActions=el('div','tools');previewActions.append(button('Große Vorschau','',()=>openLight(id)),button('Karte','',()=>openPhotoMap(id)));out.append(previewActions); const rel=block(out,'Erkundung');const actions=el('div','tools');actions.append(button('Verwandte Aufnahmen','',()=>openRelated(id)),button('Bildserie','',()=>openSeries(id)),button('Fundstelle zuordnen','',()=>openFindspots(id)),button('Tour zuordnen','',()=>openTours(null,id)));rel.append(actions);
 const flat=block(out,'Schlagwörter');const tags=el('div','detail-tags');for(const t of d.tags.filter(t=>t.kind==='flat'&&t.name!=='st'))tags.append(button(t.name,'',()=>addTag(t.name),'Als Filter hinzufügen'));if(!tags.children.length)tags.append(el('span','muted','Keine flachen Tags'));flat.append(tags);
 const hier=block(out,'Hierarchische Tags');const ht=el('div','detail-tags');for(const t of d.tags.filter(t=>t.kind==='hierarchical'))ht.append(button(t.name,'hier',()=>addTag(t.name)));if(!ht.children.length)ht.append(el('span','muted','Keine hierarchischen Tags'));hier.append(ht);
 const files=block(out,'Dateien · '+d.files.length);for(const f of d.files){const x=el('div','file',f.relative_path);x.append(el('small','',f.root+' · '+f.state+' · '+bytes(f.size)),el('small','',f.base_path));const full=f.base_path.replace(/[\\/]$/,'')+(f.base_path.includes('\\')?'\\':'/')+f.relative_path.replace(/\//g,f.base_path.includes('\\')?'\\':'/');x.append(button('Pfad kopieren','',async()=>{try{await navigator.clipboard.writeText(full)}catch{window.prompt('Dateipfad',full)}}));files.append(x)}
@@ -160,8 +176,9 @@ $('tagFilter').oninput=debounce(loadTags);$('tagScope').onchange=loadTags;$('tag
 $('clear').onclick=()=>{state.tags=[];state.exclude=[];$('name').value='';$('mode').value='and';reset()};$('mode').onchange=reset;$('sort').onchange=reset;$('name').oninput=debounce(reset);$('size').oninput=()=>document.documentElement.style.setProperty('--tile',$('size').value+'px');
 $('next').onclick=()=>{if(state.next===null)return;state.history.push(state.cursor);state.cursor=state.next;clearDetail();loadGallery()};$('prev').onclick=()=>{if(!state.history.length)return;state.cursor=state.history.pop();clearDetail();loadGallery()};$('closeDetails').onclick=clearDetail;$('refresh').onclick=()=>{loadRoots().catch(e=>{$('status').textContent=e.message});loadTags();reset()};
 $('lightClose').onclick=()=>$('lightbox').close();$('lightPrev').onclick=()=>move(-1);$('lightNext').onclick=()=>move(1);$('lightImg').onerror=()=>{$('lightTitle').textContent='Vorschau nicht verfügbar'};
-$('groupSeries').onchange=reset;
-$('seriesForm').onsubmit=event=>{event.preventDefault();seriesRules=readSeriesRules();$('groupSeries').checked=true;reset()};
+$('groupSeries').onchange=()=>{if($('groupSeries').checked)$('chronologyPeriod').value='';reset()};
+$('chronologyPeriod').onchange=()=>{if($('chronologyPeriod').value)$('groupSeries').checked=false;reset()};
+$('seriesForm').onsubmit=event=>{event.preventDefault();seriesRules=readSeriesRules();$('chronologyPeriod').value='';$('groupSeries').checked=true;reset()};
 $('copySeries').onclick=async ()=>{
     if (!$('seriesForm').reportValidity()) return;
     const config=JSON.stringify(readSeriesRules(),null,2);
@@ -169,7 +186,7 @@ $('copySeries').onclick=async ()=>{
     catch { window.prompt('Serienkonfiguration',config); }
 };
 $('seriesClose').onclick=()=>$('seriesBox').close();
-document.addEventListener('keydown',e=>{if($('relatedBox').open||$('seriesBox').open||$('findspotBox').open||$('photoMapBox').open||['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)||e.ctrlKey||e.altKey||e.metaKey)return;if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();move(e.key==='ArrowRight'?1:-1)}else if(e.key==='Enter'&&state.selected && e.target.tagName!=='BUTTON'&&!$('lightbox').open){e.preventDefault();openLight(state.selected)}});
+document.addEventListener('keydown',e=>{if($('relatedBox').open||$('seriesBox').open||$('findspotBox').open||$('photoMapBox').open||$('tourBox').open||['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)||e.ctrlKey||e.altKey||e.metaKey)return;if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();move(e.key==='ArrowRight'?1:-1)}else if(e.key==='Enter'&&state.selected && e.target.tagName!=='BUTTON'&&!$('lightbox').open){e.preventDefault();openLight(state.selected)}});
 const view={id:null,full:false,z:1,x:0,y:0,drag:null};
 function drawZoom(){const im=$('lightImg');im.style.transform='translate('+view.x+'px,'+view.y+'px) scale('+view.z+')';$('zoomFit').textContent=Math.round(view.z*100)+'% · Einpassen'}
 function resetZoom(){view.z=1;view.x=0;view.y=0;drawZoom()}

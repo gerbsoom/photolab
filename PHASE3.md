@@ -60,14 +60,38 @@ Automatische Vorschläge lesen die vorhandene `analysis.sqlite`. Bestätigte Fun
 
 Das Popup öffnet in der lokalen Punktansicht. Bei Bedarf lässt sich **Online-Karte (OpenStreetMap)** für das aktuelle Popup zuschalten. Der Anbieter erhält dabei Anfragen für den sichtbaren Kartenausschnitt. Leaflet 1.9.4 wird lokal ausgeliefert. Die Lizenz liegt bei den Bibliotheksdateien unter `photolab/web/leaflet/LICENSE`.
 
+## Touren und Kartenübersicht
+
+**Touren** schlägt zusammenhängende Abschnitte innerhalb eines erfassten Kalendertags vor. Die Startwerte sind höchstens 45 Minuten Aufnahmepause, 6 Stunden Gesamtdauer und 5 km Abstand vom ersten GPS-Aufnahmeort des Abschnitts. Ein Vorschlag enthält mindestens drei Bilder, davon zwei mit GPS. Bilder mit Zeitstempel können auch ohne GPS Teil des Abschnitts sein. Zeitangaben ohne bekannten Offset werden getrennt von UTC-Zeitwerten ausgewertet. Das Kalenderdatum stammt aus der Aufnahmezeit, bei `PXL_`-Ersatzwerten aus UTC.
+
+In der Tourenliste kannst du mehrere Abschnitte auswählen und unter einem Namen speichern, auch über Mitternacht hinweg. **Kurze Abschnitte einblenden** zeigt zusätzliche Teilstücke zur manuellen Auswahl. Wähle eine gespeicherte Tour zusammen mit neuen Abschnitten, um sie zu erweitern. Über **Tour zuordnen** im Bilddetail kannst du einzelne Fotos einer gespeicherten Tour zuweisen oder die Zuordnung wieder aufheben.
+
+**Kartenübersicht** zeigt Fundstellen und Tourverläufe aus dem gesamten Archiv. Die Ebenen für Aufnahmeorte, Fundstellen und Touren sind einzeln schaltbar. Tourlinien verbinden fotografierte Stationen in zeitlicher Reihenfolge. Die Galerie hat außerdem unter **Chronologie** aufklappbare Gruppen nach Jahr, Monat, Tag und Tour. Aktive Pfad- und Tag-Filter gelten auch in dieser Ansicht.
+
+**Gruppenanalyse speichern** unter **Tourregeln und Analyseläufe** speichert einen Stand der errechneten Serien und Tourvorschläge samt Parametern, Mitgliedschaften, Algorithmusversion und Laufzeit. Die Galerie zeigt die Ergebnisse für die aktuell angewendeten Regeln. Gespeicherte Touren und Analyseläufe liegen standardmäßig in `data/photolab.sqlite.groups.sqlite`. Manuelle Tourzuordnungen bleiben bei einer neuen Analyse oder beim erneuten Merkmalslauf erhalten. Die Datei enthält eigene Benutzerdaten und sollte mitgesichert werden.
+
+## Bildähnlichkeit kalibrieren
+
+Für die Kalibrierung eine UTF-8-CSV mit bekannten Bildpaaren anlegen. Die Asset-IDs stehen im Bilddetail. `same=1` bedeutet gleicher Fund bzw. dasselbe Motiv, `same=0` ein anderes. Die IDs hier sind Beispiele:
+
+```csv
+asset_a,asset_b,same,label
+101,224,1,nass-trocken
+101,305,0,aehnlich-anderer-Fund
+```
+
+```powershell
+.\.venv\Scripts\python.exe -m photolab.features calibrate paare.csv --threshold 8 --sweep
+```
+
+Der Bericht zeigt pHash- und dHash-Distanzen pro Paar, getrennte Treffer- und Fehlerzahlen bei der gewählten pHash-Schwelle und mit `--sweep` die Werte von 0 bis 64 Bit. Paare ohne berechnete Merkmale werden separat ausgewiesen. Für die praktische Kalibrierung gehören bekannte Positivpaare bei wechselnden Perspektiven oder Zuständen und visuell ähnliche Negativpaare in die Stichprobe.
+
 ## Noch offen
 
-- Tourvorschläge und eine gemeinsame Kartenübersicht für Fundstellen und Touren.
-- Persistierte Serien und Touren mit stabilen IDs, Mitgliedschaften und Analyseläufen sowie die chronologische Ansicht nach Jahr, Monat, Tag und Tour.
-- 3.5: Kalibrieren anhand realer Fotos, insbesondere nass/trocken und dreckig/gewaschen; Perspektiven können pHash stark verändern.
+- Kalibrierung mit beschrifteten Paaren aus dem realen Bestand. Anschließend lässt sich entscheiden, ob lokale Bild-Embeddings zusätzliche brauchbare Treffer liefern.
 - EXIF-Pflege im Scanner (insbesondere separate `OffsetTimeOriginal`-Felder) sowie robustere RAW-EXIF-Extraktion.
 - Optimierung der Merkmalsberechnung, Cache-Begrenzung, Touch-Pinch, echte Originaldatei-Ansicht.
-- Analyse-DB hat noch keine persistierten Gruppen; keine all-pairs-Distanzen im Index.
+- Keine all-pairs-Distanzen im Index.
 - Manuelle Abnahme der Oberfläche sowie Touch-, Speicher- und Performance-Tests stehen aus.
 
 `python -m unittest discover -s tests -v` prüft unter anderem die Facetten, Datumssortierung, den Vollauflösungsendpunkt und den inkrementellen Merkmalsindex. Ein Windows-Test in Edge mit synthetischen Bildern hat Filter, Viewer, Mausrad-Zoom, Bildwechsel und visuelle Kandidaten geprüft. Der Start mit dem vorhandenen Index wurde separat geprüft.

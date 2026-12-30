@@ -157,8 +157,9 @@ def spatial_groups(photos, saved, links, radius):
     return {**saved, **{key: spot for key, spot in suggestions.items() if len(spot.days) >= 2}}
 
 
-def findspot_catalog(db, index_path, radius):
-    photos = photo_index(db, index_path)
+def findspot_catalog(db, index_path, radius, photos=None):
+    if photos is None:
+        photos = photo_index(db, index_path)
     path = findspot_path(index_path)
     saved, links = {}, {}
     if path.is_file():
@@ -192,22 +193,26 @@ def active_sha(db, asset_id):
     return row[0]
 
 
-def findspot_writer(db, index_path):
-    path = findspot_path(index_path)
+def archive_writer(db, index_path, path, schema):
     for row in db.execute('SELECT base_path FROM storage_roots'):
         if path.resolve().is_relative_to(Path(row[0]).resolve()):
-            raise ValueError('Fundstellen-Datenbank darf nicht im Fotoarchiv liegen.')
+            raise ValueError('Die Benutzerdatenbank darf nicht im Fotoarchiv liegen.')
+    protected = (Path(index_path), feature_path(index_path))
     if path.is_symlink() or any(path.exists() and other.exists() and path.samefile(other)
-                                for other in (Path(index_path), feature_path(index_path))):
-        raise ValueError('Fundstellen brauchen eine eigene Datenbank.')
+                                for other in protected):
+        raise ValueError('Benutzerdaten brauchen eine eigene Datenbank.')
     writer = sqlite3.connect(path, timeout=10)
     try:
         writer.execute('PRAGMA foreign_keys=ON')
-        writer.executescript(SCHEMA)
+        writer.executescript(schema)
     except sqlite3.Error:
         writer.close()
         raise
     return writer
+
+
+def findspot_writer(db, index_path):
+    return archive_writer(db, index_path, findspot_path(index_path), SCHEMA)
 
 
 def save_findspot(db, index_path, candidate, name, radius):

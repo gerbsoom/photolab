@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit, parse_qs
 from PIL import Image, ImageOps
-from . import findspots
+from . import findspots, groups, tours
 from .features import image_gps
 from .series import series_groups, series_rules
 
@@ -20,6 +20,7 @@ STATIC = {
     '/app.js': ('app.js', 'application/javascript'),
     '/findspots.js': ('findspots.js', 'application/javascript'),
     '/photo-map.js': ('photo-map.js', 'application/javascript'),
+    '/tours.js': ('tours.js', 'application/javascript'),
     '/leaflet/leaflet.js': ('leaflet/leaflet.js', 'application/javascript'),
     '/leaflet/leaflet.css': ('leaflet/leaflet.css', 'text/css'),
 }
@@ -178,6 +179,106 @@ def gallery_findspots(db, index_path, q, spot_key=None):
                               if any(photo['id'] == asset_id for photo in spot.gps)), None)
     return result
 
+
+def gallery_tours(db, index_path, q, key=None):
+    catalog = tours.tour_catalog(db, index_path, tours.tour_rules(q))
+    if key is not None:
+        tour = catalog.get(key)
+        if tour is None:
+            raise FileNotFoundError('Tourabschnitt nicht gefunden. Bitte die Liste aktualisieren.')
+        fields = ('id', 'capture_date', 'relative_path', 'extension')
+        items = [{field: photo[field] for field in fields} for photo in tour.photos]
+        return {**photo_page(items, q), 'tour': tour.summary(), 'total': len(items)}
+
+    summaries = [tour.summary() for tour in catalog.values()]
+    summaries.sort(key=lambda t: (t['kind'] == 'saved', t['first_day'] or '', t['start'] or ''), reverse=True)
+    if arg(q, 'fragments') != '1':
+        summaries = [tour for tour in summaries if tour['kind'] != 'fragment']
+    result = {'items': summaries}
+    if asset := arg(q, 'asset'):
+        asset_id = int(asset)
+        found = next((tour for tour in catalog.values() if any(photo['id'] == asset_id for photo in tour.photos)), None)
+        result['manual'] = found.key if found and found.kind == 'saved' else None
+        result['proposal'] = found.key if found and found.kind != 'saved' else None
+    return result
+
+
+def gallery_chronology(db, index_path, q, key=None):
+    period = arg(q, 'period', 'day')
+    lengths = {'year': 4, 'month': 7, 'day': 10}
+    if period not in (*lengths, 'tour'):
+        raise ValueError('Unbekannter Zeitraum.')
+    reverse = arg(q, 'order') != 'date_asc'
+    matching = matching_photos(db, {**q, 'order': ['date_desc']})
+    tour_labels = {}
+    membership = {}
+    if period == 'tour':
+        catalog = tours.tour_catalog(db, index_path, tours.tour_rules(q))
+        for tour in catalog.values():
+            if tour.kind != 'fragment':
+                membership.update((photo['id'], tour.key) for photo in tour.photos)
+                summary = tour.summary()
+                label = tour.name or f"Tourvorschlag · {summary['first_day']} {summary['start_clock']}"
+                tour_labels[tour.key] = label
+    buckets = {}
+    for photo in matching:
+        stamp, _, day, clock = tours.photo_clock(photo)
+        if period == 'tour':
+            group_key = membership.get(photo['id'], 'unknown')
+        else:
+            group_key = day[:lengths[period]] if day else 'unknown'
+        sort_key = (day or '', clock or '', stamp.isoformat() if stamp else '', photo['id'])
+        buckets.setdefault(group_key, []).append((photo, sort_key))
+    if key is not None:
+        dated = sorted(buckets.get(key, []), key=lambda item: item[1], reverse=reverse)
+        return {**photo_page([item[0] for item in dated], q), 'total': len(dated)}
+
+    cards = []
+    for group_key, dated in buckets.items():
+        if group_key == 'unknown':
+            label = 'Ohne Tour' if period == 'tour' else 'Ohne Aufnahmedatum'
+        else:
+            label = tour_labels.get(group_key, group_key)
+        cover = max(dated, key=lambda item: item[1])[0]
+        cards.append({**cover, 'chrono_key': group_key, 'chrono_label': label, 'chrono_count': len(dated)})
+    known = [photo for photo in cards if photo['chrono_key'] != 'unknown']
+    unknown = [photo for photo in cards if photo['chrono_key'] == 'unknown']
+    if period == 'tour':
+        known.sort(key=lambda photo: tours.photo_clock(photo)[2] or '', reverse=reverse)
+    else:
+        known.sort(key=lambda photo: photo['chrono_key'], reverse=reverse)
+    cards = known + unknown
+    return {**photo_page(cards, q), 'card_total': len(cards), 'total': len(matching)}
+
+
+def gallery_map(db, index_path, q):
+    photos = findspots.photo_index(db, index_path)
+    radius = findspots.findspot_radius(arg(q, 'radius', str(findspots.DEFAULT_RADIUS)))
+    spots, _, _ = findspots.findspot_catalog(db, index_path, radius, photos)
+    catalog = tours.tour_catalog(db, index_path, tours.tour_rules(q), photos)
+    return {
+        'photos': [[photo['id'], photo['lat'], photo['lon']] for photo in photos if photo['lat'] is not None],
+        'findspots': [{**spot.summary(), 'lat': spot.lat, 'lon': spot.lon} for spot in spots.values()],
+        'tours': [{**tour.summary(), 'track': [[p['lat'], p['lon']] for p in tour.photos if p['lat'] is not None]}
+                  for tour in catalog.values() if tour.kind != 'fragment'],
+    }
+
+
+def build_group_snapshot(db, index_path, q):
+    start = time.perf_counter()
+    series_config, tour_config = series_rules(q), tours.tour_rules(q)
+    photos = findspots.photo_index(db, index_path)
+    hashes = {photo['id']: photo['sha256'] for photo in photos}
+    series = {'series-' + hashes[ids[0]]: [hashes[aid] for aid in ids]
+              for ids in series_groups(db, series_config)}
+    catalog = tours.tour_catalog(db, index_path, tour_config, photos)
+    proposals = {key: [photo['sha256'] for photo in tour.photos]
+                 for key, tour in catalog.items() if tour.kind == 'proposal'}
+    elapsed_ms = round((time.perf_counter() - start) * 1000)
+    key = groups.save_run(db, index_path, tours.VERSION, {'series': series_config, 'tours': tour_config},
+                          elapsed_ms, series, proposals)
+    return {'id': key, 'series': len(series), 'tours': len(proposals), 'elapsed_ms': elapsed_ms}
+
 def folders(db,q):
     root=int(arg(q,'root')); parent=arg(q,'parent').strip('/')
     prefix=parent+'/' if parent else ''
@@ -291,10 +392,28 @@ class Handler(BaseHTTPRequestHandler):
                 if path=='/api/folders': self.json(folders(db,q)); return
                 if path=='/api/tags': self.json(tags(db,q)); return
                 if path=='/api/gallery':
-                    results = grouped_gallery(db, q) if arg(q, 'view') == 'series' else gallery(db, q)
+                    view = arg(q, 'view')
+                    if view == 'chronology':
+                        results = gallery_chronology(db, self.server.db_path, q)
+                    elif view == 'series':
+                        results = grouped_gallery(db, q)
+                    else:
+                        results = gallery(db, q)
                     self.json(results)
                     return
+                if path=='/api/map-overview':
+                    self.json(gallery_map(db,self.server.db_path,q))
+                    return
+                if path=='/api/group-analysis':
+                    self.json({'latest': groups.latest_run(self.server.db_path)})
+                    return
                 parts=path.strip('/').split('/')
+                if parts[:2]==['api','tours'] and len(parts) in (2,3):
+                    self.json(gallery_tours(db,self.server.db_path,q,parts[2] if len(parts)==3 else None))
+                    return
+                if len(parts)==3 and parts[:2]==['api','chronology']:
+                    self.json(gallery_chronology(db,self.server.db_path,q,parts[2]))
+                    return
                 if parts[:2]==['api','findspots'] and len(parts) in (2,3):
                     key=parts[2] if len(parts)==3 else None
                     self.json(gallery_findspots(db,self.server.db_path,q,key))
@@ -335,17 +454,33 @@ class Handler(BaseHTTPRequestHandler):
                 self.json({'error': 'Schreibzugriff nur aus der Galerie.'}, 403)
                 return
             parts = urlsplit(self.path).path.strip('/').split('/')
-            if parts != ['api', 'findspots'] and not (len(parts) == 4 and parts[:3] == ['api', 'findspots', 'assignment']):
+            collection = parts[1] if len(parts) >= 2 and parts[0] == 'api' else None
+            assignment = len(parts) == 4 and parts[2] == 'assignment'
+            if not ((len(parts) == 2 and collection in ('findspots', 'tours', 'group-analysis'))
+                    or (assignment and collection in ('findspots', 'tours'))):
                 self.json({'error': 'Nicht gefunden'}, 404)
                 return
             size = int(self.headers.get('Content-Length', '0'))
-            if self.headers.get_content_type() != 'application/json' or not 1 <= size <= 4096:
-                raise ValueError('Bitte eine JSON-Anfrage mit bis zu 4096 Bytes senden.')
+            if self.headers.get_content_type() != 'application/json' or not 1 <= size <= 32768:
+                raise ValueError('Bitte eine JSON-Anfrage mit bis zu 32768 Bytes senden.')
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict):
                 raise ValueError('Ungültige JSON-Anfrage.')
             with closing(database(self.server.db_path)) as db:
-                if len(parts) == 2:
+                if collection == 'group-analysis':
+                    self.json(build_group_snapshot(db, self.server.db_path, {key: [value] for key, value in body.items()}), 201)
+                elif collection == 'tours':
+                    if assignment:
+                        if 'tour' not in body:
+                            raise ValueError('Bitte die Tour oder eine leere Zuordnung angeben.')
+                        sha = findspots.active_sha(db, int(parts[3]))
+                        tours.assign_tour(db, self.server.db_path, sha, body['tour'])
+                        self.json({'tour': body['tour']})
+                    else:
+                        settings = tours.tour_rules({key: [value] for key, value in body.items()})
+                        key = tours.save_tour(db, self.server.db_path, body.get('keys'), body.get('name'), settings)
+                        self.json({'key': key}, 201)
+                elif not assignment:
                     candidate, name = body.get('candidate'), body.get('name')
                     if not isinstance(candidate, str) or not isinstance(name, str):
                         raise ValueError('Fundstellenvorschlag und Name sind erforderlich.')
