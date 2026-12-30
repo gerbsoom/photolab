@@ -80,3 +80,8 @@ Getestet mit synthetischen JPEGs/XMPs: inkrementeller Scan, Umbenennung/Verschie
 ## Phase 2: Galerie
 
 Siehe [PHASE2.md](PHASE2.md) für Installation, Start, Funktionen und Tests.
+
+## Phase 3.1 und Kandidatensuche als Prototyp
+
+Der Windows-Starter `start-gallery.cmd` öffnet die aktuelle Galerie mit dem vorhandenen Index.
+[PHASE3.md](PHASE3.md) beschreibt Datumssortierung, Trefferfacetten, den Viewer und den optionalen lokalen Merkmalsindex.

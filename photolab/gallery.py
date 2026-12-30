@@ -62,13 +62,30 @@ def selection(q):
 def gallery(db,q):
     cte,p,where=selection(q)
     limit=min(180,max(1,int(arg(q,'limit','120'))))
-    reverse=arg(q,'order','desc')!='asc'
+    order=arg(q,'order','desc')
+    reverse=order not in ('asc','date_asc')
     cursor=arg(q,'cursor')
     base=' FROM scope s JOIN assets a ON a.content_id=s.content_id JOIN files f ON f.id=s.file_id WHERE '+where
     total=db.execute(cte+' SELECT count(*)'+base,p).fetchone()[0]
     extra=''; args=list(p)
-    if cursor: extra=' AND a.id '+('<' if reverse else '>')+' ?'; args.append(int(cursor))
-    rows=asdicts(db.execute(cte+' SELECT a.id,a.width,a.height,a.capture_date,f.relative_path,f.extension,f.root_id'+base+extra+' ORDER BY a.id '+('DESC' if reverse else 'ASC')+' LIMIT ?',args+[limit+1]))
+    op='<' if reverse else '>'
+    direction='DESC' if reverse else 'ASC'
+    sort='a.id '+direction
+    if order in ('date_desc','date_asc'):
+        # Compare local timestamps as stored in the index, with unknown dates last.
+        fallback="''" if reverse else "'~'"
+        date="datetime(trim(replace(substr(a.capture_date,1,10),':','-')||' '||substr(a.capture_date,12,8)))"
+        date=f'coalesce({date},{fallback})'
+        sort=f'{date} {direction}, a.id {direction}'
+        if cursor:
+            previous=db.execute(f'SELECT {date} FROM assets a WHERE id=?',(int(cursor),)).fetchone()
+            if previous is None: raise ValueError('Cursor nicht mehr vorhanden')
+            extra=f' AND ({date},a.id) {op} (?,?)'
+            args.extend([previous[0],int(cursor)])
+    elif cursor:
+        extra=f' AND a.id {op} ?'
+        args.append(int(cursor))
+    rows=asdicts(db.execute(cte+' SELECT a.id,a.width,a.height,a.capture_date,f.relative_path,f.extension,f.root_id'+base+extra+' ORDER BY '+sort+' LIMIT ?',args+[limit+1]))
     more=len(rows)>limit; rows=rows[:limit]
     return {'items':rows,'total':total,'next_cursor':rows[-1]['id'] if more else None}
 
@@ -89,6 +106,12 @@ def tags(db,q):
     term=arg(q,'q').strip()
     # Group flat and hierarchical separately; omit the generic st root only from suggestions.
     pattern='%'+term.replace('!','!!').replace('%','!%').replace('_','!_')+'%'
+    if arg(q,'scope')=='search':
+        cte,p,where=selection(q)
+        cte+=', matched AS (SELECT a.id FROM scope s JOIN assets a ON a.content_id=s.content_id JOIN files f ON f.id=s.file_id WHERE '+where+')'
+        return asdicts(db.execute(cte+""" SELECT t.name,t.kind,count(DISTINCT at.asset_id) count
+          FROM matched m JOIN asset_tags at ON at.asset_id=m.id JOIN tags t ON t.id=at.tag_id
+          WHERE t.name LIKE ? ESCAPE '!' AND t.name!='st' GROUP BY t.id ORDER BY count DESC,t.name LIMIT 100""",p+[pattern]))
     return asdicts(db.execute("""SELECT t.name,t.kind,count(DISTINCT at.asset_id) count
         FROM tags t JOIN asset_tags at ON at.tag_id=t.id
         WHERE t.name LIKE ? ESCAPE '!' AND t.name!='st'
@@ -123,6 +146,8 @@ def render(db,cache,aid,kind):
     if not row: raise FileNotFoundError('Unbekanntes Bild')
     sha=row['sha256']
     if len(sha)!=64 or any(c not in '0123456789abcdef' for c in sha): raise ValueError('Ungültiger Hash')
+    size=SIZES.get(kind)
+    quality={'thumb': 84, 'preview': 91, 'full': 95}[kind]
     target=cache/'v1'/kind/sha[:2]/(sha+'.jpg')
     if target.is_file(): return target
     with RENDER_SLOTS:
@@ -132,14 +157,14 @@ def render(db,cache,aid,kind):
         tmp=None
         try:
             with Image.open(path) as im:
-                im.draft('RGB',(SIZES[kind],SIZES[kind]))
+                if size is not None: im.draft('RGB',(size,size))
                 im=ImageOps.exif_transpose(im)
-                im.thumbnail((SIZES[kind],SIZES[kind]),Image.Resampling.LANCZOS)
+                if size is not None: im.thumbnail((size,size),Image.Resampling.LANCZOS)
                 if 'A' in im.getbands() or 'transparency' in im.info:
                     rgba=im.convert('RGBA'); bg=Image.new('RGB',rgba.size,(30,33,38)); bg.paste(rgba,mask=rgba.getchannel('A')); im=bg
                 else: im=im.convert('RGB')
                 with NamedTemporaryFile(dir=target.parent,suffix='.tmp',delete=False) as f:
-                    tmp=Path(f.name); im.save(f,format='JPEG',quality=84 if kind=='thumb' else 91)
+                    tmp=Path(f.name); im.save(f,format='JPEG',quality=quality)
                 os.replace(tmp,target)
         finally:
             if tmp and tmp.exists(): tmp.unlink()
@@ -164,8 +189,17 @@ class Handler(BaseHTTPRequestHandler):
                 if path=='/api/tags': self.json(tags(db,q)); return
                 if path=='/api/gallery': self.json(gallery(db,q)); return
                 parts=path.strip('/').split('/')
-                if len(parts)==3 and parts[0]=='api' and parts[1] in ('detail','thumb','preview'):
+                if len(parts)==3 and parts[0]=='api' and parts[1] in ('detail','thumb','preview','full','related'):
                     kind=parts[1]; aid=int(parts[2])
+                    if kind=='related':
+                        from .features import related
+                        mode=arg(q,'mode','visual')
+                        if mode not in ('visual','place','time'): raise ValueError('Unbekannter Modus')
+                        threshold=max(0,min(64,int(arg(q,'threshold','8'))))
+                        radius=max(1,min(1000,int(arg(q,'radius','30'))))
+                        minutes=max(1,min(1440,int(arg(q,'minutes','5'))))
+                        self.json(related(db,self.server.db_path,aid,mode,threshold,radius,minutes))
+                        return
                     if kind=='detail':
                         item=detail(db,aid); self.json(item or {'error':'Bild nicht gefunden'},200 if item else 404); return
                     f=render(db,self.server.cache,aid,kind)

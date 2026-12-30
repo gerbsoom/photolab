@@ -6,3 +6,9 @@ __pycache__/
 
 # Lokale Bilder, Vorschaubilder und Tag-Datenbank
 /data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+gallery-cache/
+.env

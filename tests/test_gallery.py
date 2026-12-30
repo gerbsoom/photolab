@@ -50,7 +50,12 @@ class GalleryTests(unittest.TestCase):
             aid=d['items'][0]['id']; self.assertEqual(d['total'],1)
             with urllib.request.urlopen(base+f'/api/thumb/{aid}') as r: self.assertEqual(r.headers['Content-Type'],'image/jpeg')
             with urllib.request.urlopen(base+f'/api/detail/{aid}') as r: self.assertEqual(json.load(r)['id'],aid)
-            with self.assertRaises(urllib.error.HTTPError): urllib.request.urlopen(base+'/../../index.sqlite')
+            with urllib.request.urlopen(base+f'/api/full/{aid}') as r:
+                with Image.open(r) as im: self.assertEqual(im.size,(800,600))
+            with urllib.request.urlopen(base+f'/api/related/{aid}') as r: self.assertFalse(json.load(r)['ready'])
+            with self.assertRaises(urllib.error.HTTPError) as missing:
+                urllib.request.urlopen(base+'/../../index.sqlite')
+            with missing.exception as r: self.assertEqual(r.code,404)
         finally: server.shutdown(); server.server_close(); t.join()
 
 if __name__=='__main__': unittest.main()
