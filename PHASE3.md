@@ -44,10 +44,26 @@ Die Startwerte unter **Serieneinstellungen** sind fünf Minuten maximale Aufnahm
 
 Die Galerie berechnet die Serien aus den Aufnahmezeiten im bestehenden Index. Für fehlende Zeitwerte kommen datierte `PXL_`- und `IMG_`-Dateinamen als Ersatz infrage. Explizite Zeitoffsets und `PXL_`-UTC werden auf einer gemeinsamen UTC-Zeitachse verglichen. Zeitwerte unbekannter Zeitzone bilden eine eigene Zeitachse. Bilder ohne verwertbare Aufnahmezeit bleiben Einzelbilder. Tags, GPS und visuelle Merkmale beeinflussen die Erkennung in diesem Schritt nicht. Ein Merkmalslauf ist dafür nicht nötig.
 
+## Fundstellen und Wiederbesuche
+
+**Fundstellen** in der Galerie zeigt gespeicherte Fundstellen und GPS-Vorschläge aus dem gesamten Archiv. Ein Vorschlag setzt GPS-Aufnahmen an mindestens zwei verschiedenen erfassten Kalendertagen voraus. Mehrere Besuche am selben Tag zählen in dieser Ansicht als ein Besuchstag. Aufnahmen ohne Datum können innerhalb eines Clusters erscheinen, zählen aber nicht zum Mindestwert.
+
+Der GPS-Radius startet bei 20 Metern und ist zwischen 5 und 200 Metern einstellbar. Alle Treffer liegen innerhalb des Radius um einen festen Ankerpunkt. So können Zwischenpunkte ein Cluster nicht beliebig verlängern. Bei einem Radius von 20 Metern kann der Abstand zwischen zwei Treffern innerhalb eines Clusters bis zu 40 Meter betragen. Die Werte hängen von der Qualität der Foto-GPS-Daten ab.
+
+Einen Vorschlag öffnen, benennen und **Fundstelle speichern** wählen. Über **Fundstelle zuordnen** im Bilddetail lässt sich ein beliebiges Bild einer gespeicherten Fundstelle zuordnen. **Keine manuelle Zuordnung** hebt die Verknüpfung wieder auf. Die Fundstellenansicht kennzeichnet GPS-Treffer und manuelle Zuordnungen getrennt. Das Speichern einer Fundstelle bestätigt ihren Standort als Fundstelle. Die Fotos im Umkreis bleiben GPS-Treffer, bis du ein Bild ausdrücklich zuordnest.
+
+Automatische Vorschläge lesen die vorhandene `analysis.sqlite`. Bestätigte Fundstellen und manuelle Zuordnungen werden separat neben dem Hauptindex gespeichert, standardmäßig in `data/photolab.sqlite.findspots.sqlite`. Diese Datei enthält eigene Benutzerdaten und sollte mitgesichert werden. Ein erneuter Merkmalslauf lässt sie bestehen.
+
+## Karte zum Einzelbild
+
+**Karte** im Bilddetail oder in der großen Vorschau öffnet ein Leaflet-Popup. Der blaue Punkt zeigt den GPS-Aufnahmeort. Orange kennzeichnet eine manuell zugeordnete Fundstelle samt Radius. Gibt es beide, springt die Karte auf Wunsch zu einem der Orte oder zeigt beide gemeinsam. Die Aufnahme-GPS-Daten kommen aus dem Merkmalsindex oder, falls verfügbar, direkt aus dem EXIF des Originals.
+
+Das Popup öffnet in der lokalen Punktansicht. Bei Bedarf lässt sich **Online-Karte (OpenStreetMap)** für das aktuelle Popup zuschalten. Der Anbieter erhält dabei Anfragen für den sichtbaren Kartenausschnitt. Leaflet 1.9.4 wird lokal ausgeliefert. Die Lizenz liegt bei den Bibliotheksdateien unter `photolab/web/leaflet/LICENSE`.
+
 ## Noch offen
 
-- Tourvorschläge und räumliche Fundstellen-Cluster aus wiederkehrenden Besuchen, mit Regeln für GPS-Ausreißer, maximalen Cluster-Durchmesser und Transitivität. Lokale Leaflet-Ansicht mit zuschaltbaren Online-Kacheln.
-- Persistierte Gruppen mit stabilen IDs, Mitgliedschaften und Analyseläufen sowie die chronologische Ansicht nach Jahr, Monat, Tag und Tour.
+- Tourvorschläge und eine gemeinsame Kartenübersicht für Fundstellen und Touren.
+- Persistierte Serien und Touren mit stabilen IDs, Mitgliedschaften und Analyseläufen sowie die chronologische Ansicht nach Jahr, Monat, Tag und Tour.
 - 3.5: Kalibrieren anhand realer Fotos, insbesondere nass/trocken und dreckig/gewaschen; Perspektiven können pHash stark verändern.
 - EXIF-Pflege im Scanner (insbesondere separate `OffsetTimeOriginal`-Felder) sowie robustere RAW-EXIF-Extraktion.
 - Optimierung der Merkmalsberechnung, Cache-Begrenzung, Touch-Pinch, echte Originaldatei-Ansicht.

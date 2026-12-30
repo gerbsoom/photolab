@@ -7,11 +7,26 @@ from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit, parse_qs
 from PIL import Image, ImageOps
+from . import findspots
+from .features import image_gps
 from .series import series_groups, series_rules
 
 WEB = Path(__file__).with_name('web')
 SIZES = {'thumb': 320, 'preview': 1600}
 RENDER_SLOTS = threading.BoundedSemaphore(3)
+STATIC = {
+    '/': ('index.html', 'text/html'),
+    '/style.css': ('style.css', 'text/css'),
+    '/app.js': ('app.js', 'application/javascript'),
+    '/findspots.js': ('findspots.js', 'application/javascript'),
+    '/photo-map.js': ('photo-map.js', 'application/javascript'),
+    '/leaflet/leaflet.js': ('leaflet/leaflet.js', 'application/javascript'),
+    '/leaflet/leaflet.css': ('leaflet/leaflet.css', 'text/css'),
+}
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; "
+    "style-src 'self'; script-src 'self'; frame-ancestors 'none'"
+)
 GALLERY_FIELDS = 'a.id,a.width,a.height,a.capture_date,f.relative_path,f.extension,f.root_id'
 GALLERY_SCOPE = ' FROM scope s JOIN assets a ON a.content_id=s.content_id JOIN files f ON f.id=s.file_id WHERE '
 GALLERY_DATE = "datetime(trim(replace(substr(a.capture_date,1,10),':','-')||' '||substr(a.capture_date,12,8)))"
@@ -143,6 +158,26 @@ def gallery_series(db, q, asset_id):
     items = [matches[member] for member in group if member in matches]
     return {**photo_page(items, q), 'total': len(items), 'series_size': len(group)}
 
+
+def gallery_findspots(db, index_path, q, spot_key=None):
+    radius = findspots.findspot_radius(arg(q, 'radius', str(findspots.DEFAULT_RADIUS)))
+    spots, links, has_gps = findspots.findspot_catalog(db, index_path, radius)
+    if spot_key is not None:
+        spot = spots.get(spot_key)
+        if spot is None:
+            raise FileNotFoundError('Fundstelle nicht gefunden. Bitte die Liste aktualisieren.')
+        return {**photo_page(findspots.findspot_photos(spot), q), 'spot': spot.summary()}
+
+    items = [spot.summary() for spot in spots.values()]
+    items.sort(key=lambda spot: (spot['name'] is None, -spot['visit_days'], -spot['total'], spot['key']))
+    result = {'items': items, 'has_gps': has_gps}
+    if asset := arg(q, 'asset'):
+        asset_id = int(asset)
+        result['manual'] = links.get(findspots.active_sha(db, asset_id))
+        result['gps'] = next((spot.key for spot in spots.values()
+                              if any(photo['id'] == asset_id for photo in spot.gps)), None)
+    return result
+
 def folders(db,q):
     root=int(arg(q,'root')); parent=arg(q,'parent').strip('/')
     prefix=parent+'/' if parent else ''
@@ -195,6 +230,21 @@ def source(db,aid):
         except (OSError,ValueError): continue
     raise FileNotFoundError('Original fehlt oder wurde verändert. Bitte neu scannen.')
 
+
+def photo_locations(db, index_path, asset_id):
+    sha = findspots.active_sha(db, asset_id)
+    position = findspots.indexed_positions(index_path, sha).get(sha)
+    lat, lon = (position[0], position[1]) if position else (None, None)
+    if position is None:
+        try:
+            with Image.open(source(db, asset_id)) as image:
+                lat, lon = image_gps(image)
+        except (OSError, Image.DecompressionBombError):
+            pass
+    capture = {'lat': lat, 'lon': lon} if lat is not None else None
+    return {'capture': capture, 'findspot': findspots.assigned_findspot(index_path, sha)}
+
+
 def render(db,cache,aid,kind):
     row=db.execute('SELECT c.sha256 FROM assets a JOIN contents c ON a.content_id=c.id WHERE a.id=?',(aid,)).fetchone()
     if not row: raise FileNotFoundError('Unbekanntes Bild')
@@ -226,16 +276,15 @@ def render(db,cache,aid,kind):
 
 class Handler(BaseHTTPRequestHandler):
     def send_data(self,data,mime,status=200,cache='no-store'):
-        self.send_response(status); self.send_header('Content-Type',mime); self.send_header('Content-Length',str(len(data))); self.send_header('Cache-Control',cache); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Referrer-Policy','no-referrer'); self.send_header('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'"); self.end_headers(); self.wfile.write(data)
+        self.send_response(status); self.send_header('Content-Type',mime); self.send_header('Content-Length',str(len(data))); self.send_header('Cache-Control',cache); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Referrer-Policy','no-referrer'); self.send_header('Content-Security-Policy',CONTENT_SECURITY_POLICY); self.end_headers(); self.wfile.write(data)
     def json(self,data,status=200): self.send_data(json.dumps(data,ensure_ascii=False).encode(),'application/json; charset=utf-8',status)
     def do_GET(self):
         try:
             host=self.headers.get('Host','').split(':')[0].lower()
             if host not in self.server.allowed_hosts: self.json({'error':'Nur lokaler Zugriff'},403); return
             url=urlsplit(self.path); q=parse_qs(url.query); path=url.path
-            static={'/':('index.html','text/html'),'/app.js':('app.js','application/javascript'),'/style.css':('style.css','text/css')}
-            if path in static:
-                f,mime=static[path]; self.send_data((WEB/f).read_bytes(),mime+'; charset=utf-8'); return
+            if path in STATIC:
+                f,mime=STATIC[path]; self.send_data((WEB/f).read_bytes(),mime+'; charset=utf-8'); return
             with closing(database(self.server.db_path)) as db:
                 if path=='/api/roots':
                     self.json(asdicts(db.execute("""SELECT r.id,r.label,r.status,r.base_path,(SELECT count(*) FROM files f WHERE f.root_id=r.id AND f.kind='image' AND f.state='present') count FROM storage_roots r ORDER BY r.label"""))); return
@@ -246,8 +295,15 @@ class Handler(BaseHTTPRequestHandler):
                     self.json(results)
                     return
                 parts=path.strip('/').split('/')
+                if parts[:2]==['api','findspots'] and len(parts) in (2,3):
+                    key=parts[2] if len(parts)==3 else None
+                    self.json(gallery_findspots(db,self.server.db_path,q,key))
+                    return
                 if len(parts)==3 and parts[:2]==['api','series']:
                     self.json(gallery_series(db, q, int(parts[2])))
+                    return
+                if len(parts)==3 and parts[:2]==['api','photo-location']:
+                    self.json(photo_locations(db,self.server.db_path,int(parts[2])))
                     return
                 if len(parts)==3 and parts[0]=='api' and parts[1] in ('detail','thumb','preview','full','related'):
                     kind=parts[1]; aid=int(parts[2])
@@ -271,6 +327,45 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError,sqlite3.Error,Image.DecompressionBombError) as e: self.json({'error':str(e)},422)
         except Exception as e:
             self.log_error('%s',e); self.json({'error':'Interner Fehler'},500)
+
+    def do_POST(self):
+        try:
+            host = self.headers.get('Host', '').lower()
+            if host.split(':')[0] not in self.server.allowed_hosts or self.headers.get('Origin', '').lower() != f'http://{host}':
+                self.json({'error': 'Schreibzugriff nur aus der Galerie.'}, 403)
+                return
+            parts = urlsplit(self.path).path.strip('/').split('/')
+            if parts != ['api', 'findspots'] and not (len(parts) == 4 and parts[:3] == ['api', 'findspots', 'assignment']):
+                self.json({'error': 'Nicht gefunden'}, 404)
+                return
+            size = int(self.headers.get('Content-Length', '0'))
+            if self.headers.get_content_type() != 'application/json' or not 1 <= size <= 4096:
+                raise ValueError('Bitte eine JSON-Anfrage mit bis zu 4096 Bytes senden.')
+            body = json.loads(self.rfile.read(size))
+            if not isinstance(body, dict):
+                raise ValueError('Ungültige JSON-Anfrage.')
+            with closing(database(self.server.db_path)) as db:
+                if len(parts) == 2:
+                    candidate, name = body.get('candidate'), body.get('name')
+                    if not isinstance(candidate, str) or not isinstance(name, str):
+                        raise ValueError('Fundstellenvorschlag und Name sind erforderlich.')
+                    radius = findspots.findspot_radius(body.get('radius', findspots.DEFAULT_RADIUS))
+                    key = findspots.save_findspot(db, self.server.db_path, candidate, name, radius)
+                    self.json({'key': key}, 201)
+                else:
+                    if 'spot' not in body:
+                        raise ValueError('Bitte die Fundstelle oder eine leere Zuordnung angeben.')
+                    findspots.assign_findspot(db, self.server.db_path, int(parts[3]), body['spot'])
+                    self.json({'spot': body['spot']})
+        except ConnectionError:
+            pass
+        except FileNotFoundError as e:
+            self.json({'error': str(e)}, 404)
+        except (ValueError, TypeError) as e:
+            self.json({'error': str(e)}, 400)
+        except (OSError, sqlite3.Error) as e:
+            self.json({'error': str(e)}, 422)
+
     def log_message(self,fmt,*args):
         if '/api/thumb/' not in str(args) and '/api/preview/' not in str(args): super().log_message(fmt,*args)
 

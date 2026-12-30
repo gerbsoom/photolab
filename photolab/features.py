@@ -37,6 +37,13 @@ def gps_point(g):
         if -90<=lat<=90 and -180<=lon<=180: return lat,lon
     except (ValueError,TypeError,KeyError,OverflowError,ZeroDivisionError): pass
     return None,None
+
+def image_gps(image):
+    try:
+        return gps_point(image.getexif().get_ifd(34853))
+    except (ValueError, TypeError, KeyError, ZeroDivisionError):
+        return None, None
+
 def captured(value,path):
     if value:
         for pattern in ('%Y:%m:%d %H:%M:%S','%Y-%m-%d %H:%M:%S','%Y-%m-%dT%H:%M:%S'):
@@ -72,9 +79,7 @@ def analyze(path,force=False):
             ph=dh=error=None; lat=lon=None; dt,ds=captured(row['capture_date'],row['path'])
             try:
                 with Image.open(source(db,row['id'])) as im:
-                    exif=im.getexif()
-                    try: lat,lon=gps_point(exif.get_ifd(34853))
-                    except (ValueError,TypeError,KeyError,ZeroDivisionError): pass
+                    lat,lon=image_gps(im)
                     im.draft('RGB',(256,256)); ph,dh=fingerprints(im)
             except Exception as e: error=str(e); counts['errors']+=1
             counts['processed']+=1; counts['gps']+=int(lat is not None)
